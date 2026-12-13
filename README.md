@@ -138,6 +138,8 @@ firewall or router state.
 
 If the connection drops during a change, verify its outcome on the firewall
 before trying again. The integration does not automatically resend writes.
+Rule changes check that pfSense saved the configuration. The firewall handles
+the subsequent filter reload asynchronously.
 
 The `exec_command` and `exec_php` services can execute arbitrary code on the
 firewall. They are unavailable unless `Allow unsafe services` is enabled in the
@@ -242,3 +244,8 @@ data:
         "data" => true,
     ];
 ```
+
+## Development
+
+The development test suite uses the PHP CLI for its embedded script checks.
+These run with synthetic router data and skip when PHP is unavailable.

@@ -2,6 +2,10 @@
 
 Unreleased
 
+- Distinguish refused connections from dropped replies. Preserve individual
+  request timeouts and keep writes off the poller's retrying connection.
+- Report failed rule and gateway saves before requesting a filter reload.
+  The firewall processes filter reloads asynchronously.
 - Reconfigure an existing firewall's address, credentials and TLS verification
   with a connection and device identity check.
 - Reuse one connection per poll, limit configuration reads to rule metadata

@@ -173,6 +173,8 @@ class ConfigFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                     )
                     _LOGGER.error(message)
                     errors["base"] = "cannot_connect"
+            except ConnectionRefusedError:
+                errors["base"] = "cannot_connect"
             except OSError as err:
                 # bad response from pfSense when creds are valid but authorization is
                 # not sufficient non-admin users must have 'System - HA node sync'

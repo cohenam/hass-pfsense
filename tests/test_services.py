@@ -164,3 +164,14 @@ def test_all_services_register_as_admin_services():
         services.SERVICE_EXEC_COMMAND,
         services.SERVICE_EXEC_PHP,
     }
+
+
+def test_wol_failure_reaches_caller():
+    client = Mock()
+    client.send_wol.return_value = False
+    with pytest.raises(ServiceValidationError, match="wake-on-LAN"):
+        services._dispatch_client_service(
+            client,
+            services.SERVICE_SEND_WOL,
+            {"interface": "lan", "mac": "aa:bb:cc:dd:ee:ff"},
+        )

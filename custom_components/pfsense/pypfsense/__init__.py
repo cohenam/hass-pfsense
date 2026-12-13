@@ -87,6 +87,8 @@ class _AuthenticatedTransport:
             return super().request(host, handler, request_body, verbose)
         try:
             return self.single_request(host, handler, request_body, verbose)
+        except ConnectionRefusedError:
+            raise
         except ConnectionError as err:
             raise ConnectionError("pfSense response lost, outcome unknown") from err
 
@@ -153,6 +155,9 @@ class Client(object):
     @contextmanager
     def read_session(self):
         # A ServerProxy cannot be shared by concurrent executor jobs.
+        if getattr(self._poll, "proxy", None) is not None:
+            yield
+            return
         with self._get_proxy(retry_reads=True) as proxy:
             self._poll.proxy = proxy
             try:
@@ -161,8 +166,11 @@ class Client(object):
                 del self._poll.proxy
 
     def _get_proxy(self, timeout=DEFAULT_TIMEOUT, *, retry_reads=False):
-        if (proxy := getattr(self._poll, "proxy", None)) is not None:
-            return proxy
+        # Only ordinary poll reads can reuse a socket. A different timeout
+        # needs its own connection, and a write must never inherit retries.
+        if retry_reads and timeout == DEFAULT_TIMEOUT:
+            if (proxy := getattr(self._poll, "proxy", None)) is not None:
+                return proxy
 
         # https://docs.python.org/3/library/xmlrpc.client.html#module-xmlrpc.client
         # https://stackoverflow.com/questions/30461969/disable-default-certificate-verification-in-python-2-7-9
@@ -256,7 +264,7 @@ class Client(object):
         )
         return response
 
-    def _exec_php(self, script, timeout=DEFAULT_TIMEOUT):
+    def _exec_php(self, script, timeout=DEFAULT_TIMEOUT, *, retry_reads=False):
         script = """
 ini_set('display_errors', 0);
 
@@ -269,7 +277,8 @@ $toreturn = [];
 $toreturn["real"] = json_encode($toreturn_real);
 """.format(script)
         try:
-            response = self._get_proxy(timeout=timeout).pfsense.exec_php(script)
+            proxy = self._get_proxy(timeout=timeout, retry_reads=retry_reads)
+            response = proxy.pfsense.exec_php(script)
             response = json.loads(response["real"])
             return response
         except Exception as err:
@@ -294,7 +303,7 @@ $toreturn = [
 
     @_log_errors
     def get_host_firmware_version(self):
-        return self._get_proxy().pfsense.host_firmware_version(1, 60)
+        return self._get_proxy(retry_reads=True).pfsense.host_firmware_version(1, 60)
 
     def get_firmware_update_info(self):
         """
@@ -412,7 +421,7 @@ $toreturn = [
   "platform" => system_identify_specific_platform(),
 ];
 """
-        response = self._exec_php(script)
+        response = self._exec_php(script, retry_reads=True)
         return response
 
     @_log_errors
@@ -457,7 +466,7 @@ $toreturn = ["data" => [
     ],
 ]];
 """
-        response = self._exec_php(script)
+        response = self._exec_php(script, retry_reads=True)
         return response["data"]
 
     @_log_errors
@@ -514,7 +523,7 @@ foreach ($rules as $index => $rule) {{
 }}
 
 $changed = false;
-$apply_result = 0;
+$saved = false;
 if (count($matching_indexes) === 1) {{
     $index = $matching_indexes[0];
     if ($data["disabled"] && !array_key_exists("disabled", $rules[$index])) {{
@@ -527,15 +536,19 @@ if (count($matching_indexes) === 1) {{
 }}
 
 if ($changed) {{
-    write_config("Home Assistant: update firewall rule state");
-    $apply_result = filter_configure();
+    // write_config returns the configuration on success, false or -1 on failure.
+    // filter_configure only schedules a reload and has no result.
+    $saved = is_array(write_config("Home Assistant: update firewall rule state"));
+    if ($saved) {{
+        filter_configure();
+    }}
 }}
 
 $toreturn = [
     "data" => [
         "matched" => count($matching_indexes),
         "changed" => $changed,
-        "apply_result" => $apply_result,
+        "saved" => $saved,
     ],
 ];
 """.format(
@@ -554,8 +567,8 @@ $toreturn = [
             raise ValueError("Cannot mutate a rule that no longer exists")
         if result["matched"] > 1:
             raise ValueError("Cannot mutate rules with a duplicate identifier")
-        if result.get("apply_result"):
-            raise RuntimeError("pfSense could not apply the firewall rule change")
+        if result["changed"] and not result["saved"]:
+            raise RuntimeError("pfSense could not save the firewall rule change")
 
     @_log_errors
     def enable_filter_rule_by_tracker(self, tracker):
@@ -680,7 +693,7 @@ $toreturn = [
                 }
             )
         )
-        response = self._exec_php(script)
+        response = self._exec_php(script, retry_reads=True)
         return response["data"]
 
     @_log_errors
@@ -697,21 +710,19 @@ global $config;
 $key = $data["key"];
 $config['gateways'][$key] = $data["gateway"];
 
-mark_subsystem_dirty('staticroutes');
-write_config("System - Gateways: save default gateway");
+$retval = -1;
+if (is_array(write_config("System - Gateways: save default gateway"))) {{
+    mark_subsystem_dirty('staticroutes');
+    $retval = 0;
+    $retval |= system_routing_configure();
+    $retval |= system_resolvconf_generate();
+    filter_configure();
+    setup_gateways_monitor();
+    send_event("service reload dyndnsall");
 
-$retval = 0;
-                    
-$retval |= system_routing_configure();
-$retval |= system_resolvconf_generate();
-$retval |= filter_configure();
-/* reconfigure our gateway monitor */
-setup_gateways_monitor();
-/* Dynamic DNS on gw groups may have changed */
-send_event("service reload dyndnsall");
-
-if ($retval == 0) {{
-  clear_subsystem_dirty('staticroutes');
+    if ($retval == 0) {{
+        clear_subsystem_dirty('staticroutes');
+    }}
 }}
 
 $toreturn = [
@@ -771,7 +782,7 @@ $toreturn = [
   "data" => $services,
 ];
 """
-        response = self._exec_php(script)
+        response = self._exec_php(script, retry_reads=True)
         return response["data"]
 
     @_log_errors
@@ -1083,7 +1094,7 @@ $toreturn = [
                 }
             )
         )
-        response = self._exec_php(script)
+        response = self._exec_php(script, retry_reads=True)
         return response["data"]["lease"]
 
     @_log_errors
@@ -1127,7 +1138,7 @@ $toreturn = [
   "data" => get_carp_status(),
 ];
 """
-        response = self._exec_php(script)
+        response = self._exec_php(script, retry_reads=True)
         return response["data"]
 
     @_log_errors
@@ -1187,7 +1198,7 @@ $toreturn = [
   "data" => $vips,
 ];
 """
-        response = self._exec_php(script)
+        response = self._exec_php(script, retry_reads=True)
         return response["data"]
 
     def delete_arp_entry(self, ip):
@@ -1536,7 +1547,7 @@ foreach ($ovpn_servers as $server) {
   $toreturn["openvpn"]["servers"][$vpnid]["total_bytes_sent"] = $total_bytes_sent;
 }
 """
-        data = self._exec_php(script)
+        data = self._exec_php(script, retry_reads=True)
 
         for fs in data["filesystems"]:
             fs["percent_used"] = int(fs["percent_used"])
@@ -1601,7 +1612,7 @@ $toreturn = [
             )
         )
 
-        response = self._exec_php(script)
+        response = self._exec_php(script, retry_reads=True)
         value = response["data"]
         if value is False:
             return []
