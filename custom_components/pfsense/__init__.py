@@ -7,6 +7,7 @@ import copy
 from datetime import timedelta
 import logging
 import math
+import threading
 import time
 from typing import Callable
 
@@ -43,7 +44,6 @@ from .const import (
     PFSENSE_CLIENT,
     PFSENSE_DATA,
     PLATFORMS,
-    SHOULD_RELOAD,
 )
 from .pypfsense import Client as pfSenseClient
 from .services import ServiceRegistrar
@@ -67,12 +67,13 @@ def dict_get(data: dict, path: str, default=None):
     return result
 
 
-async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry):
-    """Handle options update."""
-    if hass.data[DOMAIN][entry.entry_id].get(SHOULD_RELOAD, True):
-        hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
-    else:
-        hass.data[DOMAIN][entry.entry_id][SHOULD_RELOAD] = True
+def service_key(service):
+    if not isinstance(service, dict) or not isinstance(service.get("name"), str):
+        return None
+    if service["name"] == "openvpn":
+        vpnid = service.get("vpnid")
+        return f"openvpn-{vpnid}" if vpnid not in (None, "") else None
+    return service["name"]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
@@ -92,11 +93,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     scan_interval = options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
     refresh_lock = asyncio.Lock()
 
+    def poll(source, opts=None):
+        with client.read_session():
+            source.update(opts)
+
     async def async_update_data():
         """Fetch data from pfSense."""
         try:
             async with refresh_lock:
-                await hass.async_add_executor_job(data.update)
+                await hass.async_add_executor_job(poll, data)
         except Exception as err:
             raise UpdateFailed(f"Error fetching {entry.title} pfSense state") from err
 
@@ -129,7 +134,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
             try:
                 async with refresh_lock:
                     await hass.async_add_executor_job(
-                        device_tracker_data.update, {"scope": "device_tracker"}
+                        poll, device_tracker_data, {"scope": "device_tracker"}
                     )
             except Exception as err:
                 raise UpdateFailed(
@@ -175,7 +180,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         hass.data[DOMAIN].pop(entry.entry_id, None)
         raise
 
-    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     entry.async_on_unload(data.async_cancel_background_tasks)
     if device_tracker_enabled:
         entry.async_on_unload(device_tracker_data.async_cancel_background_tasks)
@@ -244,6 +248,8 @@ class PfSenseData:
         self._cancelled = False
         self._slow_state = {}
         self._slow_state_updated_at = 0.0
+        self._slow_state_generation = 0
+        self._slow_state_lock = threading.Lock()
 
     @property
     def state(self):
@@ -297,7 +303,8 @@ class PfSenseData:
             return
 
         self._firmware_last_attempt_at = now
-        task = self._hass.async_create_task(
+        task = self._config_entry.async_create_background_task(
+            self._hass,
             self._async_refresh_firmware_update_info(),
             f"{DOMAIN}-{self._config_entry.entry_id}-firmware-refresh",
         )
@@ -355,11 +362,13 @@ class PfSenseData:
 
     def _get_slow_state(self, include_firewall_config):
         now = time.monotonic()
-        if (
-            self._slow_state
-            and now - self._slow_state_updated_at < SLOW_REFRESH_INTERVAL
-        ):
-            return self._slow_state
+        with self._slow_state_lock:
+            generation = self._slow_state_generation
+            if (
+                self._slow_state
+                and now - self._slow_state_updated_at < SLOW_REFRESH_INTERVAL
+            ):
+                return self._slow_state
 
         slow_state = {
             "system_info": self._get_system_info(),
@@ -373,14 +382,19 @@ class PfSenseData:
                     "carp_interfaces": self._get_carp_interfaces(),
                 }
             )
-        self._slow_state = slow_state
-        self._slow_state_updated_at = now
-        return self._slow_state
+        # A mutation can invalidate this snapshot while the worker is reading.
+        with self._slow_state_lock:
+            if generation == self._slow_state_generation:
+                self._slow_state = slow_state
+                self._slow_state_updated_at = now
+        return slow_state
 
     def invalidate_slow_state(self):
         """Refresh configuration metadata after a service mutation."""
-        self._slow_state = {}
-        self._slow_state_updated_at = 0.0
+        with self._slow_state_lock:
+            self._slow_state_generation += 1
+            self._slow_state = {}
+            self._slow_state_updated_at = 0.0
 
     def update(self, opts=None):
         """Fetch the latest state from pfSense."""
@@ -519,8 +533,12 @@ class PfSenseData:
                             "outpktsblock",
                         ]:
 
-                            current_parent_value = interface[property]
-                            previous_parent_value = previous_interface[property]
+                            current_parent_value = interface.get(property)
+                            previous_parent_value = previous_interface.get(property)
+                            if not isinstance(
+                                current_parent_value, (float, int)
+                            ) or not isinstance(previous_parent_value, (float, int)):
+                                continue
                             change = current_parent_value - previous_parent_value
                             if change < 0:
                                 continue
@@ -659,7 +677,9 @@ class CoordinatorEntityManager:
             if not isinstance(rules, list):
                 return ()
             return tuple(
-                sorted(getter(rule) or "" for rule in rules if isinstance(rule, dict))
+                sorted(
+                    str(getter(rule) or "") for rule in rules if isinstance(rule, dict)
+                )
             )
 
         signature.append(
@@ -694,11 +714,7 @@ class CoordinatorEntityManager:
                 "services",
                 rule_ids(
                     state.get("services", []),
-                    lambda service: (
-                        service.get("name", "") + "-" + service.get("vpnid", "")
-                        if service.get("name") == "openvpn"
-                        else service.get("name")
-                    ),
+                    service_key,
                 ),
             )
         )
@@ -717,7 +733,6 @@ class CoordinatorEntityManager:
         ):
             return
 
-        self._last_schema_signature = schema_signature
         entities = self.process_entities_callback(self.hass, self.config_entry)
         current_entity_unique_ids = set()
         for entity in entities:
@@ -732,8 +747,15 @@ class CoordinatorEntityManager:
 
         for unique_id in self.entity_unique_ids - current_entity_unique_ids:
             entity = self.entities.pop(unique_id)
-            self.hass.async_create_task(entity.async_remove())
+            # HA aborts registration for disabled entities and clears their
+            # platform. They never acquired listeners or a state to remove.
+            if (
+                entity.platform is not None
+                and entity.platform.entities.get(entity.entity_id) is entity
+            ):
+                self.hass.async_create_task(entity.async_remove())
         self.entity_unique_ids.intersection_update(current_entity_unique_ids)
+        self._last_schema_signature = schema_signature
 
 
 class PfSenseEntity(CoordinatorEntity, RestoreEntity):

@@ -200,6 +200,11 @@ set_default_gateway:
       required: true
       example: "4"
       default: "4"
+      selector:
+        select:
+          options:
+            - "4"
+            - "6"
 
 exec_php:
   name: Execute PHP script

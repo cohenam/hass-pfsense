@@ -29,7 +29,6 @@ from .const import (
     DEVICE_TRACKER_COORDINATOR,
     DOMAIN,
     PFSENSE_CLIENT,
-    SHOULD_RELOAD,
     TRACKED_MACS,
 )
 
@@ -130,6 +129,10 @@ async def async_setup_entry(
     def schedule_arp_cleanup() -> None:
         nonlocal cleanup_task
 
+        # The coordinator also notifies on failure with its last good table.
+        pending_cleanup_ips.clear()
+        if not coordinator.last_update_success:
+            return
         state = coordinator.data
         if not isinstance(state, dict):
             return
@@ -234,14 +237,20 @@ async def async_setup_entry(
 
         # Get the MACs that need to be removed and remove their devices
         for mac_address in previous_mac_addresses - set(mac_addresses):
-            device = dev_reg.async_get_device(
-                {}, {(CONNECTION_NETWORK_MAC, mac_address)}
-            )
-            if device:
-                _remove_device_association(dev_reg, device, config_entry.entry_id)
+            connection = (CONNECTION_NETWORK_MAC, mac_address)
+            if hasattr(dev_reg, "async_get_device_by_connection"):
+                device = dev_reg.async_get_device_by_connection(
+                    connection, config_entry.entry_id
+                )
+                if device is not None:
+                    dev_reg.async_remove_device(device.id)
+            else:
+                # Before HA split shared devices, only detach our entry.
+                device = dev_reg.async_get_device(connections={connection})
+                if device is not None:
+                    _remove_device_association(dev_reg, device, config_entry.entry_id)
 
         if set(mac_addresses) != previous_mac_addresses:
-            data[SHOULD_RELOAD] = False
             new_data = config_entry.data.copy()
             new_data[TRACKED_MACS] = mac_addresses.copy()
             hass.config_entries.async_update_entry(config_entry, data=new_data)
@@ -385,11 +394,24 @@ class PfSenseScannerEntity(PfSenseEntity, ScannerEntity):
     @property
     def device_info(self) -> DeviceInfo:
         """Return the device info."""
+        registry = async_get_dev_reg(self.hass)
+        identifier = (DOMAIN, self.pfsense_device_unique_id)
+        connections = {(CONNECTION_NETWORK_MAC, self.mac_address)}
+        if hasattr(registry, "async_get_device_by_identifier"):
+            router = registry.async_get_device_by_identifier(
+                identifier, self.config_entry.entry_id
+            )
+            return DeviceInfo(
+                connections=connections,
+                manufacturer=self._mac_vendor,
+                name=self.name,
+                via_device_id=router.id if router else None,
+            )
         return DeviceInfo(
-            connections={(CONNECTION_NETWORK_MAC, self.mac_address)},
+            connections=connections,
             default_manufacturer=self._mac_vendor,
             default_name=self.name,
-            via_device=(DOMAIN, self.pfsense_device_unique_id),
+            via_device=identifier,
         )
 
     @property
@@ -419,7 +441,8 @@ class PfSenseScannerEntity(PfSenseEntity, ScannerEntity):
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        self._update_cached_state()
+        if self.coordinator.last_update_success:
+            self._update_cached_state()
         super()._handle_coordinator_update()
 
     def _update_cached_state(self) -> None:
@@ -463,4 +486,5 @@ class PfSenseScannerEntity(PfSenseEntity, ScannerEntity):
                     if attr == "last_known_connected_time":
                         self._last_known_connected_time = value
 
-        self._update_cached_state()
+        if self.coordinator.last_update_success:
+            self._update_cached_state()

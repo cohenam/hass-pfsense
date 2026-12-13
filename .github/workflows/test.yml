@@ -24,7 +24,7 @@ jobs:
             homeassistant: "2025.12.0"
             pycares: "4.11.0"
           - python: "3.14"
-            homeassistant: "2026.11.2"
+            homeassistant: "2026.12.2"
             pycares: "5.2.1"
     steps:
       - uses: actions/checkout@v7

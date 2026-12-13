@@ -21,8 +21,9 @@ class FakeHass:
     async def async_add_executor_job(self, target, *args):
         return target(*args)
 
-    def async_create_task(self, coro, name=None):
-        return asyncio.create_task(coro, name=name)
+
+def _create_background_task(hass, coro, name):
+    return asyncio.create_task(coro, name=name)
 
 
 def _interface(counter):
@@ -213,7 +214,11 @@ async def test_firmware_refresh_is_coalesced_and_cached():
     client.get_firmware_update_info.return_value = {"base": {"version": "2.8.1"}}
     data = PfSenseData(
         client,
-        SimpleNamespace(entry_id="entry", options={}),
+        SimpleNamespace(
+            entry_id="entry",
+            options={},
+            async_create_background_task=_create_background_task,
+        ),
         FakeHass(),
     )
 
@@ -234,7 +239,11 @@ async def test_failed_firmware_refresh_is_throttled():
     client.get_firmware_update_info.side_effect = TimeoutError
     data = PfSenseData(
         client,
-        SimpleNamespace(entry_id="entry", options={}),
+        SimpleNamespace(
+            entry_id="entry",
+            options={},
+            async_create_background_task=_create_background_task,
+        ),
         FakeHass(),
     )
 

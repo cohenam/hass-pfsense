@@ -359,7 +359,6 @@ class PfSenseSensor(PfSenseEntity, SensorEntity):
         self._attr_unique_id = slugify(
             f"{self.pfsense_device_unique_id}_{entity_description.key}"
         )
-        self._previous_value = None
 
 
 class PfSenseStaticKeySensor(PfSenseSensor):
@@ -371,13 +370,6 @@ class PfSenseStaticKeySensor(PfSenseSensor):
 
         if value == 0 and self.entity_description.key == "telemetry.system.temp":
             return False
-
-        if (
-            value == 0
-            and self.entity_description.key == "telemetry.cpu.frequency.current"
-        ):
-            if self._previous_value is None:
-                return False
 
         return super().available
 
@@ -397,18 +389,6 @@ class PfSenseStaticKeySensor(PfSenseSensor):
             # datetime on systems before 2021.12.0b0
             if AwesomeVersion(__version__) < AwesomeVersion("2021.12.0b0"):
                 value = value.isoformat()
-
-        if self.entity_description.key == "telemetry.cpu.frequency.current":
-            if value == 0 and self._previous_value is not None:
-                value = self._previous_value
-
-        if (
-            value == 0
-            and self.entity_description.key == "telemetry.cpu.frequency.current"
-        ):
-            return None
-
-        self._previous_value = value
 
         return value
 
@@ -435,15 +415,18 @@ class PfSenseFilesystemSensor(PfSenseSensor):
     @property
     def native_value(self):
         filesystem = self._pfsense_get_filesystem()
-        return filesystem["percent_used"]
+        return filesystem.get("percent_used") if filesystem else None
 
     @property
     def extra_state_attributes(self):
         attributes = {}
         filesystem = self._pfsense_get_filesystem()
+        if not filesystem:
+            return attributes
         # TODO: convert total_size to bytes?
         for attr in ["device", "type", "total_size", "mountpoint"]:
-            attributes[attr] = filesystem[attr]
+            if attr in filesystem:
+                attributes[attr] = filesystem[attr]
 
         return attributes
 
@@ -457,13 +440,8 @@ class PfSenseInterfaceSensor(PfSenseSensor):
 
     def _pfsense_get_interface(self):
         state = self.coordinator.data
-        found = None
         interface_name = self._pfsense_get_interface_name()
-        for i_interface_name in state["telemetry"]["interfaces"].keys():
-            if i_interface_name == interface_name:
-                found = state["telemetry"]["interfaces"][i_interface_name]
-                break
-        return found
+        return state["telemetry"]["interfaces"].get(interface_name)
 
     @property
     def available(self) -> bool:
@@ -477,7 +455,7 @@ class PfSenseInterfaceSensor(PfSenseSensor):
     @property
     def extra_state_attributes(self):
         attributes = {}
-        interface = self._pfsense_get_interface()
+        interface = self._pfsense_get_interface() or {}
         for attr in ["hwif", "enable", "if", "macaddr", "mtu", "media"]:
             if attr in interface:
                 attributes[attr] = interface[attr]
@@ -495,10 +473,7 @@ class PfSenseInterfaceSensor(PfSenseSensor):
     def native_value(self):
         interface = self._pfsense_get_interface()
         property = self._pfsense_get_interface_property_name()
-        try:
-            return interface[property]
-        except KeyError:
-            return None
+        return interface.get(property) if interface else None
 
 
 class PfSenseCarpInterfaceSensor(PfSenseSensor):
@@ -518,7 +493,7 @@ class PfSenseCarpInterfaceSensor(PfSenseSensor):
     @property
     def extra_state_attributes(self):
         attributes = {}
-        interface = self._pfsense_get_interface()
+        interface = self._pfsense_get_interface() or {}
         for attr in [
             "interface",
             "vhid",
@@ -528,7 +503,8 @@ class PfSenseCarpInterfaceSensor(PfSenseSensor):
             "subnet_bits",
             "subnet",
         ]:
-            attributes[attr] = interface[attr]
+            if attr in interface:
+                attributes[attr] = interface[attr]
 
         return attributes
 
@@ -549,10 +525,7 @@ class PfSenseCarpInterfaceSensor(PfSenseSensor):
     @property
     def native_value(self):
         interface = self._pfsense_get_interface()
-        try:
-            return interface["status"]
-        except KeyError:
-            return None
+        return interface.get("status") if interface else None
 
 
 class PfSenseGatewaySensor(PfSenseSensor):
@@ -564,23 +537,14 @@ class PfSenseGatewaySensor(PfSenseSensor):
 
     def _pfsense_get_gateway(self):
         state = self.coordinator.data
-        found = None
         gateway_name = self._pfsense_get_gateway_name()
-        for i_gateway_name in state["telemetry"]["gateways"].keys():
-            if i_gateway_name == gateway_name:
-                found = state["telemetry"]["gateways"][i_gateway_name]
-                break
-        return found
+        return state["telemetry"]["gateways"].get(gateway_name)
 
     def _pfsense_get_gateway_details(self):
         state = self.coordinator.data
-        found = None
         gateway_name = self._pfsense_get_gateway_name()
-        for i_gateway_name in state["telemetry"]["gateways_detail"].keys():
-            if i_gateway_name == gateway_name:
-                found = state["telemetry"]["gateways_detail"][i_gateway_name]
-                break
-        return found
+        gateways = state["telemetry"].get("gateways_detail")
+        return gateways.get(gateway_name) if isinstance(gateways, dict) else None
 
     @property
     def available(self) -> bool:
@@ -602,10 +566,12 @@ class PfSenseGatewaySensor(PfSenseSensor):
     def extra_state_attributes(self):
         attributes = {}
         gateway = self._pfsense_get_gateway()
+        if not gateway:
+            return attributes
         gateway_detail = self._pfsense_get_gateway_details()
         for attr in ["monitorip", "srcip", "substatus"]:
-            value = gateway[attr]
-            if attr == "substatus" and gateway[attr] == "none":
+            value = gateway.get(attr)
+            if attr == "substatus" and value == "none":
                 value = None
             attributes[attr] = value
 

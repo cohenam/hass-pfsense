@@ -38,12 +38,6 @@ from .pypfsense import validate_ip_or_network
 _RAW_SERVICES = {SERVICE_EXEC_COMMAND, SERVICE_EXEC_PHP}
 
 
-def _as_bool(value: bool | int | str) -> bool:
-    if isinstance(value, str):
-        return value.lower() in {"1", "true"}
-    return bool(value)
-
-
 def _dispatch_client_service(client, service: str, data: dict) -> None:
     if service == SERVICE_CLOSE_NOTICE:
         client.close_notice(data.get("id"))
@@ -56,7 +50,7 @@ def _dispatch_client_service(client, service: str, data: dict) -> None:
     elif service == SERVICE_RESTART_SERVICE:
         method = (
             client.restart_service_if_running
-            if _as_bool(data.get("only_if_running", False))
+            if data.get("only_if_running", False)
             else client.restart_service
         )
         method(data["service_name"], data.get("service"))
@@ -69,7 +63,10 @@ def _dispatch_client_service(client, service: str, data: dict) -> None:
     elif service == SERVICE_SYSTEM_REBOOT:
         client.system_reboot()
     elif service == SERVICE_SEND_WOL:
-        client.send_wol(data["interface"], data["mac"])
+        if not client.send_wol(data["interface"], data["mac"]):
+            raise ServiceValidationError(
+                "pfSense could not send the wake-on-LAN packet"
+            )
     elif service == SERVICE_SET_DEFAULT_GATEWAY:
         client.set_default_gateway(data["gateway"], data["ip_version"])
     elif service == SERVICE_EXEC_COMMAND:
@@ -138,10 +135,11 @@ class ServiceRegistrar:
 
         refreshes = []
         for entry_id, result in zip(targets, results, strict=True):
-            if isinstance(result, BaseException):
-                continue
+            # A lost response does not establish whether the write ran.
             runtime_data = targets[entry_id]
             runtime_data[PFSENSE_DATA].invalidate_slow_state()
+            if isinstance(result, BaseException):
+                continue
             refreshes.append(runtime_data[COORDINATOR].async_request_refresh())
         await asyncio.gather(*refreshes)
 
@@ -176,9 +174,7 @@ class ServiceRegistrar:
             },
             SERVICE_RESTART_SERVICE: {
                 vol.Required("service_name"): cv.string,
-                vol.Optional("only_if_running"): vol.Any(
-                    cv.positive_int, cv.string, cv.boolean
-                ),
+                vol.Optional("only_if_running", default=False): cv.boolean,
                 vol.Optional("service"): cv.string,
             },
             SERVICE_RESET_STATE_TABLE: {},
@@ -194,7 +190,7 @@ class ServiceRegistrar:
             },
             SERVICE_SET_DEFAULT_GATEWAY: {
                 vol.Required("gateway"): cv.string,
-                vol.Required("ip_version"): cv.string,
+                vol.Required("ip_version"): vol.All(cv.string, vol.In(("4", "6"))),
             },
             SERVICE_EXEC_COMMAND: {
                 vol.Required("command"): cv.string,

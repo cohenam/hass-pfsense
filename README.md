@@ -44,6 +44,20 @@ Configuration is managed entirely from the UI. Go to
 - `Firewall Name` - a custom name to be used for `entity` naming (default: use
   the `pfSense` `hostname`)
 
+### Updating an existing connection
+
+Open the pfSense entry menu under **Settings → Devices & services** and select
+**Reconfigure**. For verified TLS, use an HTTPS address matching the firewall's
+certificate and ensure Home Assistant trusts the issuing CA. Enable **Verify
+SSL certificate** and submit. The integration checks the connection and the
+Netgate device ID before saving. Existing connections keep their current TLS
+settings until you change them.
+
+Leave the password blank to keep it when the address and username are unchanged.
+Changing either value or turning off verification requires re-entering the
+password. A successful change reloads the entry and preserves its entity IDs,
+title and tracking options.
+
 ## options
 
 - `Scan Interval (seconds)` - scan interval to use for state polling (default:
@@ -109,6 +123,8 @@ entries (sysctl `net.link.ether.inet.max_age`). You may lower that using
 ## switch
 
 All of the switches below are disabled by default.
+If you enable one, review which users and bridges can control it. Standard
+Home Assistant switch permissions apply to these entities.
 
 - filter rules - enable/disable rules
 - nat port forward rules - enable/disable rules
@@ -119,6 +135,9 @@ All of the switches below are disabled by default.
 
 All pfSense services require a Home Assistant administrator because they change
 firewall or router state.
+
+If the connection drops during a change, verify its outcome on the firewall
+before trying again. The integration does not automatically resend writes.
 
 The `exec_command` and `exec_php` services can execute arbitrary code on the
 firewall. They are unavailable unless `Allow unsafe services` is enabled in the

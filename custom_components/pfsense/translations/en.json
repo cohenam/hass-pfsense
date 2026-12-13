@@ -1,17 +1,20 @@
 {
   "config": {
     "abort": {
-      "already_configured": "Device is already configured"
+      "already_configured": "Device is already configured",
+      "unique_id_mismatch": "The connection belongs to a different firewall.",
+      "reconfigure_successful": "Connection updated."
     },
     "error": {
       "cannot_connect": "Failed to connect",
       "invalid_auth": "Invalid authentication",
       "unknown": "Unexpected error",
-      "invalid_url_format": "Invalid URL Format",
+      "invalid_url_format": "Check the URL. Certificate verification requires HTTPS.",
       "privilege_missing": "User has insufficient privileges (System - HA node sync)",
       "connect_timeout": "Connection timeout",
       "cannot_connect_ssl": "SSL Failure",
-      "url_redirect": "Incorrect URL (redirect)"
+      "url_redirect": "Incorrect URL (redirect)",
+      "password_required": "Enter the password to change the connection or disable verification."
     },
     "step": {
       "user": {
@@ -23,6 +26,16 @@
           "verify_ssl": "Verify SSL certificate"
         },
         "title": "Connect to the pfSense firewall / router"
+      },
+      "reconfigure": {
+        "title": "Update the pfSense connection",
+        "description": "Use an HTTPS URL for certificate verification. Leave the password blank to reuse it for the same URL and username with no reduction in TLS verification.",
+        "data": {
+          "url": "URL",
+          "username": "Username",
+          "password": "Password",
+          "verify_ssl": "Verify SSL certificate"
+        }
       }
     }
   },

@@ -4,6 +4,7 @@ likely via some sort of mutex.
 """
 
 import base64
+from contextlib import contextmanager
 from functools import wraps
 import ipaddress
 import json
@@ -77,6 +78,18 @@ def normalize_service_data(service):
 # process-global and races between concurrent calls). The timeout is applied on
 # every make_connection return so the stdlib's connection cache is covered too.
 class _AuthenticatedTransport:
+    retry_reads = False
+
+    def request(self, host, handler, request_body, verbose=False):
+        # The stdlib retries a dropped response even if pfSense has already
+        # applied the command. Only polling sessions may replay a request.
+        if self.retry_reads:
+            return super().request(host, handler, request_body, verbose)
+        try:
+            return self.single_request(host, handler, request_body, verbose)
+        except ConnectionError as err:
+            raise ConnectionError("pfSense response lost, outcome unknown") from err
+
     def _set_authorization(self, username, password):
         credentials = f"{username}:{password}".encode("utf-8")
         token = base64.b64encode(credentials).decode("ascii")
@@ -135,9 +148,22 @@ class Client(object):
         self._url = urlunparse((parts.scheme, host, "/xmlrpc.php", "", "", ""))
         self._url_parts = urlparse(self._url)
         self._mutation_lock = threading.Lock()
+        self._poll = threading.local()
 
-    # https://stackoverflow.com/questions/64983392/python-multiple-patch-gives-http-client-cannotsendrequest-request-sent
-    def _get_proxy(self, timeout=DEFAULT_TIMEOUT):
+    @contextmanager
+    def read_session(self):
+        # A ServerProxy cannot be shared by concurrent executor jobs.
+        with self._get_proxy(retry_reads=True) as proxy:
+            self._poll.proxy = proxy
+            try:
+                yield
+            finally:
+                del self._poll.proxy
+
+    def _get_proxy(self, timeout=DEFAULT_TIMEOUT, *, retry_reads=False):
+        if (proxy := getattr(self._poll, "proxy", None)) is not None:
+            return proxy
+
         # https://docs.python.org/3/library/xmlrpc.client.html#module-xmlrpc.client
         # https://stackoverflow.com/questions/30461969/disable-default-certificate-verification-in-python-2-7-9
         context = None
@@ -165,6 +191,7 @@ class Client(object):
                 self._username, self._password, timeout=timeout
             )
 
+        transport.retry_reads = retry_reads
         proxy = xmlrpc.client.ServerProxy(
             self._url, transport=transport, verbose=verbose
         )
@@ -399,9 +426,36 @@ unlock($xmlrpclockkey);
 
 global $config;
 
-$toreturn = [
-  "data" => $config,
-];
+// Do not send the full router configuration and its secrets to HA.
+$project_rules = static function ($rules) {
+    $result = [];
+    foreach ((array) $rules as $rule) {
+        if (!is_array($rule)) {
+            continue;
+        }
+        $row = ["descr" => (string) ($rule["descr"] ?? "")];
+        if (isset($rule["tracker"])) {
+            $row["tracker"] = (string) $rule["tracker"];
+        }
+        if (isset($rule["created"]["time"])) {
+            $row["created"] = ["time" => (string) $rule["created"]["time"]];
+        }
+        foreach (["disabled", "associated-rule-id"] as $flag) {
+            if (array_key_exists($flag, $rule)) {
+                $row[$flag] = true;
+            }
+        }
+        $result[] = $row;
+    }
+    return $result;
+};
+$toreturn = ["data" => [
+    "filter" => ["rule" => $project_rules($config["filter"]["rule"] ?? [])],
+    "nat" => [
+        "rule" => $project_rules($config["nat"]["rule"] ?? []),
+        "outbound" => ["rule" => $project_rules($config["nat"]["outbound"]["rule"] ?? [])],
+    ],
+]];
 """
         response = self._exec_php(script)
         return response["data"]
@@ -460,6 +514,7 @@ foreach ($rules as $index => $rule) {{
 }}
 
 $changed = false;
+$apply_result = 0;
 if (count($matching_indexes) === 1) {{
     $index = $matching_indexes[0];
     if ($data["disabled"] && !array_key_exists("disabled", $rules[$index])) {{
@@ -473,13 +528,14 @@ if (count($matching_indexes) === 1) {{
 
 if ($changed) {{
     write_config("Home Assistant: update firewall rule state");
-    filter_configure();
+    $apply_result = filter_configure();
 }}
 
 $toreturn = [
     "data" => [
         "matched" => count($matching_indexes),
         "changed" => $changed,
+        "apply_result" => $apply_result,
     ],
 ];
 """.format(
@@ -498,6 +554,8 @@ $toreturn = [
             raise ValueError("Cannot mutate a rule that no longer exists")
         if result["matched"] > 1:
             raise ValueError("Cannot mutate rules with a duplicate identifier")
+        if result.get("apply_result"):
+            raise RuntimeError("pfSense could not apply the firewall rule change")
 
     @_log_errors
     def enable_filter_rule_by_tracker(self, tracker):
@@ -627,12 +685,9 @@ $toreturn = [
 
     @_log_errors
     def set_default_gateway(self, gateway, ip_version="4"):
-        ipVersion = str(ip_version)
-        key = "defaultgw4"
-        if "4" in ipVersion:
-            key = "defaultgw4"
-        if "6" in ipVersion:
-            key = "defaultgw6"
+        if str(ip_version) not in {"4", "6"}:
+            raise ValueError("Expected IP version 4 or 6")
+        key = f"defaultgw{ip_version}"
 
         script = """
 require_once '/etc/inc/config.inc';
@@ -664,7 +719,9 @@ $toreturn = [
 ];
 """.format(_php_json_data({"key": key, "gateway": gateway}))
 
-        self._exec_php(script)
+        with self._mutation_lock:
+            if self._exec_php(script)["data"] != 0:
+                raise RuntimeError("pfSense could not apply the default gateway")
 
     @_log_errors
     def get_services(self):
@@ -1340,10 +1397,6 @@ require_once '/etc/inc/ipsec.inc';
 global $config;
 global $g;
 
-function stripalpha($s) {
-  return preg_replace("/\\D/", "", $s);
-}
-
 $mbuf_function = new ReflectionFunction("get_mbuf");
 if ($mbuf_function->getNumberOfParameters() === 0) {
   $mbuf = get_mbuf();
@@ -1380,9 +1433,9 @@ $system_load_average = get_load_average();
 // 0.23, 0.22, 0.21
 $system_load_average_parts = explode(",", $system_load_average);
 
-$cpu_frequency = get_cpufreq();
-// Current: 800 MHz, Max: 3700 MHz
-$cpu_frequency_parts = explode(",", $cpu_frequency);
+// get_cpufreq() formats MHz for the GUI and returns "" at max speed.
+$cpu_frequency = (int) get_single_sysctl('dev.cpu.0.freq');
+$max_frequency = (int) get_single_sysctl('dev.cpu.0.freq_levels');
 
 $memory_info = exec_command("sysctl hw.physmem hw.usermem hw.realmem vm.swap_total vm.swap_reserved");
 $memory_parts = explode("\n", $memory_info);
@@ -1426,8 +1479,8 @@ $toreturn = [
 
   "cpu" => [
     "frequency" => [
-        "current" => (int) stripalpha($cpu_frequency_parts[0]),
-        "max" => (int) stripalpha($cpu_frequency_parts[1]),
+        "current" => $cpu_frequency > 0 ? $cpu_frequency * 1000000 : null,
+        "max" => $max_frequency > 0 ? $max_frequency * 1000000 : null,
     ],
     "speed" => (int) get_cpu_speed(),
     "count" => (int) get_cpu_count(),
