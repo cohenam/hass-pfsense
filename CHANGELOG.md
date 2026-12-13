@@ -2,6 +2,16 @@
 
 Unreleased
 
+- Reconfigure an existing firewall's address, credentials and TLS verification
+  with a connection and device identity check.
+- Reuse one connection per poll, limit configuration reads to rule metadata
+  and move firmware checks out of Home Assistant startup.
+- Avoid replaying writes when replies are lost, protect the metadata cache
+  during changes and report failed gateway and wake-on-LAN requests.
+- Keep the tracker selection across option changes. Skip stale ARP cleanup
+  and last-seen updates after polling fails.
+- Handle disabled entities, missing rules and newer Home Assistant device
+  registries. Report CPU frequency in Hz and memory buffers as counts.
 - require Home Assistant 2025.12 or newer
 - update Home Assistant APIs, metadata, translations, and dependencies
 - require administrators for services and dispatch once per firewall

@@ -72,10 +72,16 @@ class ConfigFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
     # bumping this is what triggers async_migrate_entry for the component
     VERSION = 2
 
-    # gets invoked without user input initially
-    # when user submits has user_input
     async def async_step_user(self, user_input=None):
         """Handle the initial step."""
+        return await self._async_connection_step(user_input)
+
+    async def async_step_reconfigure(self, user_input=None):
+        return await self._async_connection_step(
+            user_input, self._get_reconfigure_entry()
+        )
+
+    async def _async_connection_step(self, user_input, entry=None):
         errors = {}
         if user_input is not None:
             username = user_input.get(CONF_USERNAME, DEFAULT_USERNAME)
@@ -84,22 +90,16 @@ class ConfigFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 name = user_input.get(CONF_NAME, False) or None
 
                 url = user_input[CONF_URL].strip()
-                # ParseResult(
-                #     scheme='', netloc='', path='f', params='', query='', fragment=''
-                # )
                 try:
                     url_parts = urlparse(url)
-                except ValueError as err:
-                    raise InvalidURL() from err
-                if url_parts.scheme not in {"http", "https"}:
-                    raise InvalidURL()
-
-                try:
                     hostname = url_parts.hostname
+                    port = url_parts.port
                 except ValueError as err:
                     raise InvalidURL() from err
                 if (
-                    not hostname
+                    url_parts.scheme not in {"http", "https"}
+                    or not hostname
+                    or port == 0
                     or url_parts.username is not None
                     or url_parts.password is not None
                 ):
@@ -108,36 +108,47 @@ class ConfigFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 # remove any path etc details
                 url = f"{url_parts.scheme}://{url_parts.netloc}"
                 verify_ssl = user_input.get(CONF_VERIFY_SSL, DEFAULT_VERIFY_SSL)
+                if verify_ssl and url_parts.scheme != "https":
+                    raise InvalidURL()
+                if entry is not None and not password:
+                    # Never forward a stored password to a new endpoint or
+                    # reuse it after disabling certificate validation.
+                    if (
+                        url != entry.data[CONF_URL]
+                        or username != entry.data.get(CONF_USERNAME, DEFAULT_USERNAME)
+                        or (
+                            entry.data.get(CONF_VERIFY_SSL, DEFAULT_VERIFY_SSL)
+                            and not verify_ssl
+                        )
+                    ):
+                        raise PasswordRequired()
+                    password = entry.data[CONF_PASSWORD]
 
                 system_info = await self.hass.async_add_executor_job(
                     _get_system_info, url, username, password, verify_ssl
                 )
 
+                data = {
+                    CONF_URL: url,
+                    CONF_PASSWORD: password,
+                    CONF_USERNAME: username,
+                    CONF_VERIFY_SSL: verify_ssl,
+                }
+                await self.async_set_unique_id(
+                    slugify(system_info["netgate_device_id"])
+                )
+                if entry is not None:
+                    self._abort_if_unique_id_mismatch()
+                    return self.async_update_reload_and_abort(entry, data_updates=data)
+                self._abort_if_unique_id_configured()
                 if name is None:
                     name = "{}.{}".format(
                         system_info["hostname"], system_info["domain"]
                     )
 
-                # https://developers.home-assistant.io/docs/config_entries_config_flow_handler#unique-ids
-                await self.async_set_unique_id(
-                    slugify(system_info["netgate_device_id"])
-                )
-                self._abort_if_unique_id_configured()
-
-                return self.async_create_entry(
-                    title=name,
-                    data={
-                        CONF_URL: url,
-                        CONF_PASSWORD: password,
-                        CONF_USERNAME: username,
-                        CONF_VERIFY_SSL: verify_ssl,
-                    },
-                )
-
-            # can be when using http instead of https
-            # 2022-08-16 09:43:17.803 ERROR (MainThread) [custom_components.opnsense.config_flow] Unexpected err=RemoteDisconnected('Remote end closed connection without response'), type(err)=<class 'http.client.RemoteDisconnected'>
-            # when proper permissions are not setup
-            # 2022-08-16 09:43:26.680 ERROR (MainThread) [custom_components.opnsense.config_flow] Unexpected err=TypeError('string indices must be integers'), type(err)=<class 'TypeError'>
+                return self.async_create_entry(title=name, data=data)
+            except PasswordRequired:
+                errors[CONF_PASSWORD] = "password_required"
             except InvalidURL:
                 errors["base"] = "invalid_url_format"
             except xmlrpc.client.Fault as err:
@@ -188,27 +199,28 @@ class ConfigFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 _LOGGER.error(message)
                 errors["base"] = "unknown"
 
-        if not user_input:
-            user_input = {}
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_URL, default=user_input.get(CONF_URL, "")): str,
-                vol.Optional(
-                    CONF_VERIFY_SSL,
-                    default=user_input.get(CONF_VERIFY_SSL, DEFAULT_VERIFY_SSL),
-                ): bool,
-                vol.Optional(
-                    CONF_USERNAME,
-                    default=user_input.get(CONF_USERNAME, DEFAULT_USERNAME),
-                ): str,
-                vol.Required(
-                    CONF_PASSWORD, default=user_input.get(CONF_PASSWORD, "")
-                ): str,
-                vol.Optional(CONF_NAME, default=user_input.get(CONF_NAME, "")): str,
-            }
-        )
+        defaults = user_input or (entry.data if entry is not None else {})
+        schema = {
+            vol.Required(CONF_URL, default=defaults.get(CONF_URL, "")): str,
+            vol.Optional(
+                CONF_VERIFY_SSL,
+                default=defaults.get(CONF_VERIFY_SSL, DEFAULT_VERIFY_SSL),
+            ): bool,
+            vol.Optional(
+                CONF_USERNAME, default=defaults.get(CONF_USERNAME, DEFAULT_USERNAME)
+            ): str,
+        }
+        if entry is None:
+            schema[vol.Required(CONF_PASSWORD)] = str
+            schema[vol.Optional(CONF_NAME, default=defaults.get(CONF_NAME, ""))] = str
+        else:
+            schema[vol.Optional(CONF_PASSWORD)] = str
 
-        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
+        return self.async_show_form(
+            step_id="reconfigure" if entry is not None else "user",
+            data_schema=vol.Schema(schema),
+            errors=errors,
+        )
 
     async def async_step_import(self, user_input):
         """Handle import."""
@@ -221,7 +233,7 @@ class ConfigFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         return OptionsFlowHandler()
 
 
-class OptionsFlowHandler(config_entries.OptionsFlow):
+class OptionsFlowHandler(config_entries.OptionsFlowWithReload):
     """Handle option flow for pfSense."""
 
     def __init__(self) -> None:
@@ -234,7 +246,9 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             if user_input.get(CONF_DEVICE_TRACKER_ENABLED):
                 self.new_options = dict(user_input)
                 return await self.async_step_device_tracker()
-            return self.async_create_entry(title="", data=user_input)
+            return self.async_create_entry(
+                title="", data={**self.config_entry.options, **user_input}
+            )
 
         scan_interval = self.config_entry.options.get(
             CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
@@ -325,3 +339,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
 
 class InvalidURL(Exception):
     """Invalid URL."""
+
+
+class PasswordRequired(Exception):
+    pass

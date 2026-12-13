@@ -33,7 +33,6 @@ PFSENSE_CLIENT = "pfsense_client"
 PFSENSE_DATA = "pfsense_data"
 COORDINATOR = "coordinator"
 DEVICE_TRACKER_COORDINATOR = "device_tracker_coordinator"
-SHOULD_RELOAD = "should_reload"
 TRACKED_MACS = "tracked_macs"
 DEFAULT_SCAN_INTERVAL = 30
 CONF_TLS_INSECURE = "tls_insecure"
@@ -94,7 +93,7 @@ SENSOR_TYPES: Final[dict[str, SensorEntityDescription]] = {
     "telemetry.mbuf.used": SensorEntityDescription(
         key="telemetry.mbuf.used",
         name="Memory Buffers Used",
-        native_unit_of_measurement=UnitOfInformation.BYTES,
+        native_unit_of_measurement=COUNT,
         icon=ICON_MEMORY,
         state_class=SensorStateClass.MEASUREMENT,
         # entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
@@ -102,7 +101,7 @@ SENSOR_TYPES: Final[dict[str, SensorEntityDescription]] = {
     "telemetry.mbuf.total": SensorEntityDescription(
         key="telemetry.mbuf.total",
         name="Memory Buffers Total",
-        native_unit_of_measurement=UnitOfInformation.BYTES,
+        native_unit_of_measurement=COUNT,
         icon=ICON_MEMORY,
         # entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
     ),

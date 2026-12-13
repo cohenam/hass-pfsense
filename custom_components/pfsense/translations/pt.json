@@ -1,17 +1,20 @@
 {
   "config": {
     "abort": {
-      "already_configured": "Dispositivo já configurado"
+      "already_configured": "Dispositivo já configurado",
+      "unique_id_mismatch": "A ligação pertence a outra firewall.",
+      "reconfigure_successful": "Ligação atualizada."
     },
     "error": {
       "cannot_connect": "Não é possivel a ligação",
       "invalid_auth": "Autenticação Inválida",
       "unknown": "Erro inesperado",
-      "invalid_url_format": "Formato de link inválido",
+      "invalid_url_format": "Verifique o URL. A verificação do certificado requer HTTPS.",
       "privilege_missing": "O usuário tem permissões insuficientes (Sistema - sincronização de nó HA)",
       "connect_timeout": "Tempo limite de ligação",
       "cannot_connect_ssl": "Falha SSL",
-      "url_redirect": "URL incorreto (redirecionamento)"
+      "url_redirect": "URL incorreto (redirecionamento)",
+      "password_required": "Introduza a senha para alterar a ligação ou desativar a verificação."
     },
     "step": {
       "user": {
@@ -23,6 +26,16 @@
           "verify_ssl": "Verificar certificado SSL"
         },
         "title": "Conecte-se ao firewall/router pfSense"
+      },
+      "reconfigure": {
+        "title": "Alterar a ligação ao pfSense",
+        "description": "Use um URL HTTPS para verificar o certificado. Deixe a senha em branco para a reutilizar com o mesmo URL e utilizador sem reduzir a verificação TLS.",
+        "data": {
+          "url": "URL",
+          "username": "Nome de utilizador",
+          "password": "Senha",
+          "verify_ssl": "Verificar certificado SSL"
+        }
       }
     }
   },
