@@ -40,6 +40,8 @@ jobs:
             "pytest==9.2.0" \
             "pytest-asyncio==1.5.0" \
             "pycares==${{ matrix.pycares }}"
+      - name: Check PHP CLI for embedded script tests
+        run: php -n -v
       - name: Run tests
         run: python -m pytest
 

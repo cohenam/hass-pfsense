@@ -1,6 +1,15 @@
-# v0.7.0
+# v0.7.1
 
 Unreleased
+
+- Distinguish refused connections from dropped replies. Preserve individual
+  request timeouts and keep writes off the poller's retrying connection.
+- Report failed rule and gateway saves before requesting a filter reload.
+  The firewall processes filter reloads asynchronously.
+- Allow up to 60 seconds for a default gateway change, matching firewall rule
+  changes. Routine polling keeps its 10-second timeout.
+
+# v0.7.0
 
 - Reconfigure an existing firewall's address, credentials and TLS verification
   with a connection and device identity check.
