@@ -318,6 +318,25 @@ def test_poll_session_does_not_override_timeouts_or_write_policy():
     assert not write.retry_reads
 
 
+@pytest.mark.parametrize("ip_version", ["4", "6"])
+def test_gateway_change_has_its_own_sixty_second_timeout(ip_version):
+    client = _client()
+    with (
+        patch.object(
+            xmlrpc.client.Transport,
+            "single_request",
+            autospec=True,
+            return_value=({"real": json.dumps({"data": 0})},),
+        ) as send,
+        client.read_session(),
+    ):
+        client.set_default_gateway("example", ip_version)
+    send.assert_called_once()
+    transport = send.call_args.args[0]
+    assert transport._timeout == 60
+    assert not transport.retry_reads
+
+
 def test_failed_gateway_apply_reaches_caller():
     client = _client()
     client._exec_php = Mock(return_value={"data": 1})
@@ -431,7 +450,8 @@ def test_gateway_reload_only_requested_after_save(php_router, save_result):
     client = _client()
     reloads = []
 
-    def execute(script):
+    def execute(script, timeout):
+        assert timeout == 60
         response, count = php_router(
             script, config={"gateways": {}}, save_result=save_result
         )

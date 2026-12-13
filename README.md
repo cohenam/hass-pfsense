@@ -11,7 +11,7 @@ pfSense is a free and open source firewall and router that also features unified
 interactions. No special plugins or software needs to be installed to use the
 integration.
 
-Version 0.7.0 requires Home Assistant 2025.12 or newer. The current pfSense
+Version 0.7.1 requires Home Assistant 2025.12 or newer. The current pfSense
 compatibility targets are pfSense CE 2.8.x and pfSense Plus 26.03.x.
 
 # installation

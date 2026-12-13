@@ -17,6 +17,7 @@ import xmlrpc.client
 
 # per-connection socket timeout (seconds) for normal API calls
 DEFAULT_TIMEOUT = 10
+CONFIG_WRITE_TIMEOUT = 60
 # generous timeout for the firmware update check: when pfSense's 2h
 # pkg-version cache is stale it contacts upstream pkg servers (~60s worst case)
 FIRMWARE_TIMEOUT = 90
@@ -259,9 +260,9 @@ class Client(object):
 
     def _restore_config_section(self, section_name, data):
         params = {section_name: data}
-        response = self._get_proxy(timeout=60).pfsense.restore_config_section(
-            params, 60
-        )
+        response = self._get_proxy(
+            timeout=CONFIG_WRITE_TIMEOUT
+        ).pfsense.restore_config_section(params, 60)
         return response
 
     def _exec_php(self, script, timeout=DEFAULT_TIMEOUT, *, retry_reads=False):
@@ -562,7 +563,7 @@ $toreturn = [
         )
 
         with self._mutation_lock:
-            result = self._exec_php(script, timeout=60)["data"]
+            result = self._exec_php(script, timeout=CONFIG_WRITE_TIMEOUT)["data"]
         if result["matched"] == 0:
             raise ValueError("Cannot mutate a rule that no longer exists")
         if result["matched"] > 1:
@@ -731,7 +732,7 @@ $toreturn = [
 """.format(_php_json_data({"key": key, "gateway": gateway}))
 
         with self._mutation_lock:
-            if self._exec_php(script)["data"] != 0:
+            if self._exec_php(script, timeout=CONFIG_WRITE_TIMEOUT)["data"] != 0:
                 raise RuntimeError("pfSense could not apply the default gateway")
 
     @_log_errors
